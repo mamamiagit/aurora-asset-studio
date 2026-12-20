@@ -185,14 +185,15 @@
     const total = offset + centralSize + end.length; const out = new Uint8Array(total); let pos = 0; for (const b of locals) { out.set(b, pos); pos += b.length; } for (const b of centrals) { out.set(b, pos); pos += b.length; } out.set(end, pos); return out;
   }
 
-  function compactScreenshots(entries) {
+  function compactScreenshots(entries, original = null) {
     const slots = GROUPS.SS.slots;
     const present = slots.map(slot => entries[slot]).filter(Boolean);
     for (const slot of slots) delete entries[slot];
     present.forEach((entry, index) => { entries[slots[index]] = entry; });
+    if (original?.emptyHeaders) for (const slot of slots) if (!entries[slot]) original.emptyHeaders[slot] = new Uint8Array(52);
     return entries;
   }
-  function moveScreenshot(entries, from, to) {
+  function moveScreenshot(entries, from, to, original = null) {
     const slots = GROUPS.SS.slots;
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= slots.length || to >= slots.length) throw new Error('Screenshot position is out of range.');
     if (!entries[slots[from]]) return entries;
@@ -200,6 +201,7 @@
     const [item] = list.splice(from, 1);
     list.splice(to, 0, item);
     slots.forEach((slot, index) => { if (list[index]) entries[slot] = list[index]; else delete entries[slot]; });
+    if (original?.emptyHeaders) for (const slot of slots) if (!entries[slot]) original.emptyHeaders[slot] = new Uint8Array(52);
     return entries;
   }
 
