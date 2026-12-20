@@ -85,12 +85,18 @@ async function renderGameDataResults(){
   if(!scannedGameData.length)return;
   let names=new Map();
   try{names=await loadGameNameIndex()}catch(e){$('scanStatus').textContent='Found assets. Online game-name lookup is unavailable, so Title IDs are shown without names.'}
-  for(const game of scannedGameData){
-    const name=names.get(game.id)||'Unknown game / homebrew';
-    const row=document.createElement('div');
-    const select=document.createElement('select');select.className='game-picker';select.setAttribute('aria-label','Select a game');const option=document.createElement('option');option.value='';option.textContent='Choose a game…';select.append(option);for(const item of scannedGameData){const o=document.createElement('option');o.value=item.id;o.textContent=(names.get(item.id)||'Unknown game')+' · '+item.id;select.append(o)}select.value=selectedGame?.id||'';select.onchange=()=>{const chosen=scannedGameData.find(g=>g.id===select.value);if(chosen)loadScannedGame(chosen)};row.append(select);const detail=document.createElement('p');detail.className='small';detail.textContent=selectedGame?`${names.get(selectedGame.id)||'Unknown game'} · ${selectedGame.id} · ${selectedGame.files.length} asset file(s) · ${[...selectedGame.groups].join(', ')}`:'Select a game to load its artwork.';row.append(detail);root.append(row);
-  }
-  $('scanStatus').textContent='Found '+scannedGameData.length+' game folder(s) containing Aurora assets.';
+  const select=document.createElement('select');
+  select.className='game-picker';
+  select.setAttribute('aria-label','Select a game');
+  const option=document.createElement('option');option.value='';option.textContent='Choose a game…';select.append(option);
+  for(const item of scannedGameData){const o=document.createElement('option');o.value=item.id;o.textContent=(names.get(item.id)||'Unknown game')+' · '+item.id;select.append(o)}
+  select.value=selectedGame?.id||'';
+  select.onchange=()=>{const chosen=scannedGameData.find(g=>g.id===select.value);if(chosen)loadScannedGame(chosen)};
+  root.append(select);
+  const detail=document.createElement('p');detail.className='small';
+  detail.textContent=selectedGame?((names.get(selectedGame.id)||'Unknown game')+' · '+selectedGame.id+' · '+selectedGame.files.length+' asset file(s) · '+[...selectedGame.groups].join(', ')):'Select a game to load its artwork.';
+  root.append(detail);
+  $('scanStatus').textContent='Found '+scannedGameData.length+' game(s). Choose one from the dropdown.';
 }
 async function loadScannedGame(game){
   try{selectedGame=game;
@@ -106,7 +112,7 @@ async function loadScannedGame(game){
         const oldEntry=state[code].entries[slot];if(oldEntry?.url)URL.revokeObjectURL(oldEntry.url);
         const info=F.headerInfo(raw.header);let decoded=null;
         try{decoded=F.decodeArgb(raw)}catch(_){}
-        const entry={raw:{header:raw.header,data:raw.data},width:info.width,height:info.height,format:info.formatCode===6?'ARGB8888':info.formatCode===0x14?'DXT4/5':info.formatCode===0x12?'DXT1':'format 0x'+info.formatCode.toString(16)};
+        const entry={raw:{header:raw.header,data:raw.data},sourcePath:item.file.webkitRelativePath||item.file.name,sourceFilename:item.file.name,width:info.width,height:info.height,format:info.formatCode===6?'ARGB8888':info.formatCode===0x14?'DXT4/5':info.formatCode===0x12?'DXT1':'format 0x'+info.formatCode.toString(16)};
         if(decoded){
           const c=document.createElement('canvas');c.width=decoded.width;c.height=decoded.height;
           c.getContext('2d').putImageData(new ImageData(decoded.rgba,decoded.width,decoded.height),0,0);
