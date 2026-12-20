@@ -104,9 +104,13 @@
     const flags = u32(view, 12);
     const screenshotCount = u32(view, 16);
     const entries = new Array(ENTRY_COUNT);
+    const offsets = new Array(ENTRY_COUNT).fill(0);
+    const emptyHeaders = new Array(ENTRY_COUNT).fill(null);
     let dataCursor = DATA_START;
     for (let i = 0; i < ENTRY_COUNT; i++) {
       const base = HEADER_SIZE + i * ENTRY_SIZE;
+      const offset = u32(view, base);
+      offsets[i] = offset;
       const size = u32(view, base + 4);
       const header = bytes.slice(base + 12, base + 64);
       if (size > 0) {
@@ -115,13 +119,14 @@
         dataCursor += size;
       } else {
         entries[i] = null;
+        emptyHeaders[i] = header;
       }
     }
     if (declaredDataSize && dataCursor - DATA_START > declaredDataSize) throw new Error('The texture data length does not match the file header.');
-    return { version, flags, screenshotCount, entries, dataSize: dataCursor - DATA_START };
+    return { version, flags, screenshotCount, entries, offsets, emptyHeaders, dataSize: dataCursor - DATA_START };
   }
 
-  function writeAsset(group, entries) {
+  function writeAsset(group, entries, original = null) {
     const spec = GROUPS[group];
     if (!spec) throw new Error(`Unknown Aurora asset group: ${group}`);
     const outputEntries = new Array(ENTRY_COUNT).fill(null);
@@ -148,7 +153,11 @@
     for (let i = 0; i < ENTRY_COUNT; i++) {
       const base = HEADER_SIZE + i * ENTRY_SIZE;
       const e = outputEntries[i];
-      if (!e) continue;
+      if (!e) {
+        if (original?.emptyHeaders?.[i]) file.set(original.emptyHeaders[i], base + 12);
+        put32(view, base, original?.offsets?.[i] || 0);
+        continue;
+      }
       put32(view, base, e.offset);
       put32(view, base + 4, e.size);
       put32(view, base + 8, 0);
@@ -176,5 +185,23 @@
     const total = offset + centralSize + end.length; const out = new Uint8Array(total); let pos = 0; for (const b of locals) { out.set(b, pos); pos += b.length; } for (const b of centrals) { out.set(b, pos); pos += b.length; } out.set(end, pos); return out;
   }
 
-  root.AuroraFormat = { GROUPS, TARGETS, DATA_START, ENTRY_COUNT, makeArgbTexture, headerInfo, decodeArgb, parseAsset, writeAsset, zipStored };
+  function compactScreenshots(entries) {
+    const slots = GROUPS.SS.slots;
+    const present = slots.map(slot => entries[slot]).filter(Boolean);
+    for (const slot of slots) delete entries[slot];
+    present.forEach((entry, index) => { entries[slots[index]] = entry; });
+    return entries;
+  }
+  function moveScreenshot(entries, from, to) {
+    const slots = GROUPS.SS.slots;
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < 0 || from >= slots.length || to >= slots.length) throw new Error('Screenshot position is out of range.');
+    if (!entries[slots[from]]) return entries;
+    const list = slots.map(slot => entries[slot] || null);
+    const [item] = list.splice(from, 1);
+    list.splice(to, 0, item);
+    slots.forEach((slot, index) => { if (list[index]) entries[slot] = list[index]; else delete entries[slot]; });
+    return entries;
+  }
+
+  root.AuroraFormat = { GROUPS, TARGETS, DATA_START, ENTRY_COUNT, makeArgbTexture, headerInfo, decodeArgb, parseAsset, writeAsset, compactScreenshots, moveScreenshot, zipStored };
 })(typeof window !== 'undefined' ? window : globalThis);
