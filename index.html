@@ -109,43 +109,35 @@ async function renderGameDataResults(){
   }
   $('scanStatus').textContent='Found '+scannedGameData.length+' game folder(s) containing Aurora assets.';
 }
-function loadScannedGame(game){
+async function loadScannedGame(game){
   try{
-    for(const file of game.files){
-      const named=assetGroupFromName(file.name);
-      if(!named)continue;
-      const code=named.group;
-      const url=URL.createObjectURL(file);
-      const reader=new FileReader();
-      reader.onload=()=>{
-        try{
-          const parsed=F.parseAsset(reader.result);
-          for(const slot of groupSlots(code)){
-            const raw=parsed.entries[slot];if(!raw)continue;
-            const oldEntry=state[code].entries[slot];if(oldEntry?.url)URL.revokeObjectURL(oldEntry.url);
-            const info=F.headerInfo(raw.header);let decoded=null;
-            try{decoded=F.decodeArgb(raw)}catch(_){}
-            const entry={raw:{header:raw.header,data:raw.data},width:info.width,height:info.height,format:info.formatCode===6?'ARGB8888':info.formatCode===0x14?'DXT4/5':info.formatCode===0x12?'DXT1':'format 0x'+info.formatCode.toString(16)};
-            if(decoded){
-              const c=document.createElement('canvas');c.width=decoded.width;c.height=decoded.height;
-              c.getContext('2d').putImageData(new ImageData(decoded.rgba,decoded.width,decoded.height),0,0);
-              entry.image=c;entry.url=c.toDataURL('image/png');entry.dirty=false;entry.fitMode='contain';
-            }
-            state[code].entries[slot]=entry;
-          }
-          state[code].loaded=true;
-          if(file===game.files[game.files.length-1]){
-            $('titleId').value=game.id;group='GL';selected=groupSlots(group)[0];
-            drawTabs();drawSlots();renderSelected();
-            setFileStatus('Loaded available Aurora assets for '+game.id+'. You can switch asset groups to view or export them.');
-            setStatus('Loaded '+game.files.length+' asset file(s) for '+game.id+'.');
-          }
-        }catch(err){$('scanStatus').textContent='Could not read '+file.name+': '+err.message}
-        URL.revokeObjectURL(url);
-      };
-      reader.readAsArrayBuffer(file);
+    const parsedFiles=await Promise.all(game.files.map(async file=>({
+      file,
+      parsed:F.parseAsset(await file.arrayBuffer()),
+      named:assetGroupFromName(file.name)
+    })));
+    for(const item of parsedFiles){
+      const code=item.named.group;
+      for(const slot of groupSlots(code)){
+        const raw=item.parsed.entries[slot];if(!raw)continue;
+        const oldEntry=state[code].entries[slot];if(oldEntry?.url)URL.revokeObjectURL(oldEntry.url);
+        const info=F.headerInfo(raw.header);let decoded=null;
+        try{decoded=F.decodeArgb(raw)}catch(_){}
+        const entry={raw:{header:raw.header,data:raw.data},width:info.width,height:info.height,format:info.formatCode===6?'ARGB8888':info.formatCode===0x14?'DXT4/5':info.formatCode===0x12?'DXT1':'format 0x'+info.formatCode.toString(16)};
+        if(decoded){
+          const c=document.createElement('canvas');c.width=decoded.width;c.height=decoded.height;
+          c.getContext('2d').putImageData(new ImageData(decoded.rgba,decoded.width,decoded.height),0,0);
+          entry.image=c;entry.url=c.toDataURL('image/png');entry.dirty=false;entry.fitMode='contain';
+        }
+        state[code].entries[slot]=entry;
+      }
+      state[code].loaded=true;
     }
-  }catch(err){$('scanStatus').textContent=err.message}
+    $('titleId').value=game.id;group='GL';selected=groupSlots(group)[0];
+    drawTabs();drawSlots();renderSelected();
+    setFileStatus('Loaded available Aurora assets for '+game.id+'. Switch asset groups to view or export them.');
+    setStatus('Loaded '+game.files.length+' asset file(s) for '+game.id+'.');
+  }catch(err){$('scanStatus').textContent='Could not load this game’s assets: '+err.message}
 }
 $('scanGameDataBtn').onclick=()=> $('gameDataInput').click();
 $('gameDataInput').onchange=async e=>{
