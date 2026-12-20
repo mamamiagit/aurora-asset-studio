@@ -9,6 +9,15 @@
 <main class="wrap">
 <div class="section-title">Asset file group</div><div class="tabs" id="groupTabs"></div>
 <div class="section-title group-head"><span id="groupTitle">Icon & Banner</span><span class="count" id="groupCount">0 / 2 imported</span></div><div class="slots" id="slots"></div>
+
+<div class="section-title">USB drive · Aurora GameData scanner</div>
+<section class="card">
+  <p class="small" style="margin-top:0">Connect your USB drive to your iPhone, then choose the <b>Aurora/Data/GameData</b> folder below. The app only scans that selected folder for Aurora .asset files.</p>
+  <button class="btn primary full" id="scanGameDataBtn">Choose GameData folder</button>
+  <input id="gameDataInput" class="hidden" type="file" webkitdirectory directory multiple>
+  <p class="small" id="scanStatus" aria-live="polite">The app will match Title IDs to game names using the public x360db database when available.</p>
+  <div id="gameDataResults"></div>
+</section>
 <div class="section-title">Selected asset</div><section class="card"><div class="preview" id="preview"><div class="placeholder"><b>No artwork loaded</b>Select a slot and import an image.</div></div><div class="actions"><button class="btn primary full" id="importImageBtn">Import image</button><input id="imageInput" class="hidden" type="file" accept="image/*"></div><div class="btnrow"><button class="btn" id="fitBtn" disabled>Fit image</button><button class="btn" id="fillBtn" disabled>Fill / crop</button></div><p class="small" id="targetInfo"></p><button class="btn full" id="clearSlotBtn" disabled>Clear selected slot</button><p class="small" id="status" aria-live="polite">Artwork is processed on this device. No images are uploaded.</p></section>
 <div class="section-title">Aurora files</div><section class="card"><label class="field" style="margin-top:0">Game Title ID (8 hexadecimal characters)<input id="titleId" maxlength="8" autocapitalize="characters" spellcheck="false" placeholder="415608C5"></label><div class="actions"><button class="btn full" id="importAssetBtn">Open existing .asset</button><input id="assetInput" class="hidden" type="file" accept=".asset,application/octet-stream"></div><div class="btnrow"><button class="btn primary" id="exportGroupBtn">Export this .asset</button><button class="btn" id="exportAllBtn">Export all as ZIP</button></div><p class="small" id="fileStatus">Supported output: Aurora RXEA v1 container with linear ARGB8888 textures. Existing texture entries are preserved if not replaced.</p></section>
 <div class="notice success"><b>Aurora format output is enabled.</b> This version writes actual `.asset` containers and the uncompressed ARGB8888 texture format supported by Aurora. It also opens existing `.asset` containers and preserves compressed or unsupported entries unchanged when you edit other slots.</div>
@@ -44,6 +53,115 @@ $('fitBtn').onclick=()=>{fitMode='contain';const e=current();if(e?.image){e.fitM
 $('importAssetBtn').onclick=()=>$('assetInput').click();$('assetInput').onchange=e=>{const f=e.target.files[0];if(f)importAsset(f);e.target.value=''};
 $('exportGroupBtn').onclick=()=>{try{exportGroup(group)}catch(e){setFileStatus(e.message)}};$('exportAllBtn').onclick=()=>{try{exportAll()}catch(e){setFileStatus(e.message)}};
 $('titleId').addEventListener('input',e=>{e.target.value=e.target.value.toUpperCase().replace(/[^0-9A-F]/g,'').slice(0,8)});
+
+const gameDataCache = new Map();
+let scannedGameData = [];
+let gameNameIndex = null;
+async function loadGameNameIndex(){
+  if(gameNameIndex) return gameNameIndex;
+  const response=await fetch('https://raw.githubusercontent.com/xenia-manager/x360db/main/games.json');
+  if(!response.ok) throw new Error('Game database could not be reached.');
+  const rows=await response.json();
+  gameNameIndex=new Map(rows.map(row=>[String(row.id||'').toUpperCase(),row.title||row.name||'']));
+  return gameNameIndex;
+}
+function assetGroupFromName(name){
+  const m=String(name).toUpperCase().match(/^(GL|GC|BK|SS)([0-9A-F]{8})\\.ASSET$/);
+  return m?{group:m[1],titleId:m[2]}:null;
+}
+function scanGameDataFiles(files){
+  const games=new Map();
+  for(const file of files){
+    const rel=file.webkitRelativePath||file.name;
+    const parts=rel.split('/');
+    if(!/\\.asset$/i.test(file.name)) continue;
+    const named=assetGroupFromName(file.name);
+    if(!named) continue;
+    const folder=parts.slice(0,-1).find(part=>/^([0-9A-F]{8})_([0-9A-F]{8})$/i.test(part));
+    const folderId=folder?folder.split('_')[0].toUpperCase():null;
+    const id=folderId||named.titleId;
+    if(id!==named.titleId) continue;
+    if(!games.has(id)) games.set(id,{id,files:[],groups:new Set(),folder:folder||''});
+    const g=games.get(id);g.files.push(file);g.groups.add(named.group);
+  }
+  return [...games.values()].sort((a,b)=>a.id.localeCompare(b.id));
+}
+async function renderGameDataResults(){
+  const root=$('gameDataResults');root.innerHTML='';
+  if(!scannedGameData.length)return;
+  let names=new Map();
+  try{names=await loadGameNameIndex()}catch(e){$('scanStatus').textContent='Found assets. Online game-name lookup is unavailable, so Title IDs are shown without names.'}
+  for(const game of scannedGameData){
+    const name=names.get(game.id)||'Unknown game / homebrew';
+    const row=document.createElement('div');
+    row.className='card';
+    row.style.margin='10px 0 0';
+    const title=document.createElement('div');
+    title.innerHTML='<b></b><div class="small"></div>';
+    title.querySelector('b').textContent=name;
+    title.querySelector('.small').textContent=game.id+' · '+game.files.length+' asset file(s) · '+[...game.groups].join(', ');
+    const btn=document.createElement('button');
+    btn.className='btn primary full';
+    btn.style.marginTop='10px';
+    btn.textContent='Load this game’s assets';
+    btn.onclick=()=>loadScannedGame(game);
+    row.append(title,btn);root.append(row);
+  }
+  $('scanStatus').textContent='Found '+scannedGameData.length+' game folder(s) containing Aurora assets.';
+}
+function loadScannedGame(game){
+  try{
+    for(const file of game.files){
+      const named=assetGroupFromName(file.name);
+      if(!named)continue;
+      const code=named.group;
+      const url=URL.createObjectURL(file);
+      const reader=new FileReader();
+      reader.onload=()=>{
+        try{
+          const parsed=F.parseAsset(reader.result);
+          for(const slot of groupSlots(code)){
+            const raw=parsed.entries[slot];if(!raw)continue;
+            const oldEntry=state[code].entries[slot];if(oldEntry?.url)URL.revokeObjectURL(oldEntry.url);
+            const info=F.headerInfo(raw.header);let decoded=null;
+            try{decoded=F.decodeArgb(raw)}catch(_){}
+            const entry={raw:{header:raw.header,data:raw.data},width:info.width,height:info.height,format:info.formatCode===6?'ARGB8888':info.formatCode===0x14?'DXT4/5':info.formatCode===0x12?'DXT1':'format 0x'+info.formatCode.toString(16)};
+            if(decoded){
+              const c=document.createElement('canvas');c.width=decoded.width;c.height=decoded.height;
+              c.getContext('2d').putImageData(new ImageData(decoded.rgba,decoded.width,decoded.height),0,0);
+              entry.image=c;entry.url=c.toDataURL('image/png');entry.dirty=false;entry.fitMode='contain';
+            }
+            state[code].entries[slot]=entry;
+          }
+          state[code].loaded=true;
+          if(file===game.files[game.files.length-1]){
+            $('titleId').value=game.id;group='GL';selected=groupSlots(group)[0];
+            drawTabs();drawSlots();renderSelected();
+            setFileStatus('Loaded available Aurora assets for '+game.id+'. You can switch asset groups to view or export them.');
+            setStatus('Loaded '+game.files.length+' asset file(s) for '+game.id+'.');
+          }
+        }catch(err){$('scanStatus').textContent='Could not read '+file.name+': '+err.message}
+        URL.revokeObjectURL(url);
+      };
+      reader.readAsArrayBuffer(file);
+    }
+  }catch(err){$('scanStatus').textContent=err.message}
+}
+$('scanGameDataBtn').onclick=()=> $('gameDataInput').click();
+$('gameDataInput').onchange=async e=>{
+  const files=[...e.target.files];e.target.value='';
+  if(!files.length)return;
+  $('scanStatus').textContent='Scanning selected GameData folder…';
+  scannedGameData=scanGameDataFiles(files);
+  if(!scannedGameData.length){
+    $('gameDataResults').innerHTML='';
+    $('scanStatus').textContent='No matching Aurora .asset files found. Select the GameData folder itself, not the whole USB drive.';
+    return;
+  }
+  $('scanStatus').textContent='Found '+scannedGameData.length+' Title ID(s). Looking up game names…';
+  await renderGameDataResults();
+};
+
 drawTabs();selected=groupSlots(group)[0];drawSlots();renderSelected();
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('./sw.js').catch(()=>{});
 </script></body></html>
