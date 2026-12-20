@@ -59,7 +59,82 @@
     return { header, data, width, height, format: 'ARGB8888', rowPitch };
   }
 
-  function headerInfo(header) {
+
+  // BC3/DXT5 encoder. Blocks use the Xbox 360 linear surface layout and 8-in-16 GPU byte order.
+  function makeBc3Texture(width, height, rgba) {
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > 8192 || height > 8192) throw new Error('Image dimensions must be between 1 and 8192 pixels.');
+    if (!rgba || rgba.length !== width * height * 4) throw new Error('Pixel buffer does not match the image dimensions.');
+    const blocksWide = Math.ceil(width / 4), blocksHigh = Math.ceil(height / 4);
+    const rowPitch = align(align(blocksWide, 32) * 16, 256);
+    const paddedRows = align(blocksHigh, 32);
+    const data = new Uint8Array(rowPitch * paddedRows);
+    const pack565 = (r,g,b) => ((Math.round(r*31/255)<<11)|(Math.round(g*63/255)<<5)|Math.round(b*31/255));
+    const unpack565 = v => [((v>>11)&31)*255/31,((v>>5)&63)*255/63,(v&31)*255/31];
+    for(let by=0;by<blocksHigh;by++) for(let bx=0;bx<blocksWide;bx++) {
+      const px=[];
+      for(let y=0;y<4;y++) for(let x=0;x<4;x++) {
+        const sx=Math.min(width-1,bx*4+x), sy=Math.min(height-1,by*4+y), p=(sy*width+sx)*4;
+        px.push([rgba[p],rgba[p+1],rgba[p+2],rgba[p+3]]);
+      }
+      const out=new Uint8Array(16), alphas=px.map(p=>p[3]);
+      let a0=Math.max(...alphas),a1=Math.min(...alphas);
+      if(a0===a1){if(a0===0)a0=1;else a1=Math.max(0,a0-1);}
+      out[0]=a0;out[1]=a1;
+      const ap=[a0,a1];
+      if(a0>a1){for(let i=1;i<=6;i++)ap.push(((7-i)*a0+i*a1)/7);}
+      else {for(let i=1;i<=4;i++)ap.push(((5-i)*a0+i*a1)/5);ap.push(0,255);}
+      let abits=0n;
+      for(let i=0;i<16;i++){let best=0,err=Infinity;for(let j=0;j<8;j++){const d=(alphas[i]-ap[j])**2;if(d<err){err=d;best=j;}}abits|=BigInt(best)<<BigInt(3*i);}
+      for(let i=0;i<6;i++)out[2+i]=Number((abits>>BigInt(8*i))&255n);
+      let lo=[255,255,255],hi=[0,0,0];
+      for(const p of px)for(let c=0;c<3;c++){lo[c]=Math.min(lo[c],p[c]);hi[c]=Math.max(hi[c],p[c]);}
+      let c0=pack565(hi[0],hi[1],hi[2]),c1=pack565(lo[0],lo[1],lo[2]);
+      if(c0<=c1){if(c0===c1){if(c0<65535)c0++;else c1--;}else [c0,c1]=[c1,c0];}
+      const col0=unpack565(c0),col1=unpack565(c1);
+      const palette=[col0,col1,[0,1,2].map(c=>(2*col0[c]+col1[c])/3),[0,1,2].map(c=>(col0[c]+2*col1[c])/3)];
+      let cbits=0;
+      for(let i=0;i<16;i++){let best=0,err=Infinity;for(let j=0;j<4;j++){const d=(px[i][0]-palette[j][0])**2+(px[i][1]-palette[j][1])**2+(px[i][2]-palette[j][2])**2;if(d<err){err=d;best=j;}}cbits|=best<<(2*i);}
+      out[8]=c0&255;out[9]=c0>>8;out[10]=c1&255;out[11]=c1>>8;
+      out[12]=cbits&255;out[13]=(cbits>>>8)&255;out[14]=(cbits>>>16)&255;out[15]=(cbits>>>24)&255;
+      data.set(out,by*rowPitch+bx*16);
+    }
+    for(let i=0;i+1<data.length;i+=2){const v=data[i];data[i]=data[i+1];data[i+1]=v;}
+    const words=new Uint32Array(13);
+    words[0]=3;words[1]=1;words[5]=0xffff0000;words[6]=0xffff0000;
+    words[7]=((rowPitch/128)<<22)|2;
+    words[8]=(1<<6)|0x14;
+    words[9]=((height-1)<<13)|(width-1);
+    words[10]=(0<<1)|(1<<4)|(2<<7)|(3<<10);
+    words[12]=(1<<11)|(1<<9);
+    const header=new Uint8Array(52),view=new DataView(header.buffer);
+    for(let i=0;i<words.length;i++)put32(view,i*4,words[i]);
+    return {header,data,width,height,format:'DXT4/BC3',rowPitch};
+  }
+
+  function decodeBc3(entry) {
+    const info=headerInfo(entry.header);
+    if(info.formatCode!==0x14||info.endian!==1)return null;
+    const blocksWide=Math.ceil(info.width/4),blocksHigh=Math.ceil(info.height/4);
+    const rowPitch=info.pitch;
+    if(!rowPitch||entry.data.length<(blocksHigh-1)*rowPitch+blocksWide*16)return null;
+    const src=entry.data.slice();
+    for(let i=0;i+1<src.length;i+=2){const v=src[i];src[i]=src[i+1];src[i+1]=v;}
+    const rgba=new Uint8ClampedArray(info.width*info.height*4);
+    for(let by=0;by<blocksHigh;by++)for(let bx=0;bx<blocksWide;bx++){
+      const o=by*rowPitch+bx*16,a0=src[o],a1=src[o+1];let bits=0n;
+      for(let i=0;i<6;i++)bits|=BigInt(src[o+2+i])<<BigInt(8*i);
+      const ap=[a0,a1];
+      if(a0>a1){for(let i=1;i<=6;i++)ap.push(Math.round(((7-i)*a0+i*a1)/7));}
+      else{for(let i=1;i<=4;i++)ap.push(Math.round(((5-i)*a0+i*a1)/5));ap.push(0,255);}
+      const c0=src[o+8]|(src[o+9]<<8),c1=src[o+10]|(src[o+11]<<8);
+      const cv=v=>[((v>>11)&31)*255/31,((v>>5)&63)*255/63,(v&31)*255/31];
+      const p0=cv(c0),p1=cv(c1),cp=[p0,p1,[0,1,2].map(c=>(2*p0[c]+p1[c])/3),[0,1,2].map(c=>(p0[c]+2*p1[c])/3)];
+      const cb=(src[o+12]|(src[o+13]<<8)|(src[o+14]<<16)|(src[o+15]<<24))>>>0;
+      for(let i=0;i<16;i++){const x=bx*4+i%4,y=by*4+Math.floor(i/4);if(x>=info.width||y>=info.height)continue;const ci=(cb>>>(2*i))&3,ai=Number((bits>>BigInt(3*i))&7),d=(y*info.width+x)*4;rgba[d]=Math.round(cp[ci][0]);rgba[d+1]=Math.round(cp[ci][1]);rgba[d+2]=Math.round(cp[ci][2]);rgba[d+3]=Math.round(ap[ai]);}
+    }
+    return {width:info.width,height:info.height,rgba};
+  }
+\n  function headerInfo(header) {
     if (!header || header.length !== 52) throw new Error('Texture header must be 52 bytes.');
     const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
     const fetch1 = u32(view, 32);
@@ -205,5 +280,5 @@
     return entries;
   }
 
-  root.AuroraFormat = { GROUPS, TARGETS, DATA_START, ENTRY_COUNT, makeArgbTexture, headerInfo, decodeArgb, parseAsset, writeAsset, compactScreenshots, moveScreenshot, zipStored };
+  root.AuroraFormat = { GROUPS, TARGETS, DATA_START, ENTRY_COUNT, makeArgbTexture, headerInfo, decodeArgb, parseAsset, writeAsset, compactScreenshots, moveScreenshot, makeBc3Texture, decodeBc3, zipStored };
 })(typeof window !== 'undefined' ? window : globalThis);
