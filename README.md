@@ -23,6 +23,10 @@ A mobile-first, installable web app for creating and editing Xbox 360 Aurora `.a
 - DXT output has format/header and round-trip tests, but still needs comparison against known-good AuroraAsset.dll output and testing on a real Xbox 360.
 - FTP transfer to an Xbox 360 and online artwork search are not implemented.
 
+## Versioning
+
+The project is pre-1.0 and uses semantic versioning in the `0.x.y` range. The current testing build is `0.2.0-beta.1`. Increment the patch number (`0.2.1`) for small fixes, the minor number (`0.3.0`) for notable feature additions or changes, and the beta counter (`0.2.0-beta.2`) for another beta build of the same planned release. Use `1.0.0` only when the project is considered stable and its core format workflows have been validated. Do not treat beta builds as stable releases.
+
 ## Run / install
 Serve this directory over HTTPS. Open its URL in Safari, tap Share, then Add to Home Screen. The service worker enables offline use after the first successful visit.
 
